@@ -6,13 +6,15 @@ import bcrypt from 'bcryptjs';
 
 config();
 
-// Crear usuarios admin por defecto si no existen (arranque / deploy)
+// Crear usuarios admin por defecto si no existen (arranque / deploy).
+// Solo se ejecuta si DEFAULT_ADMIN_PASSWORD está definida (p. ej. en el ambiente de
+// desarrollo). En producción NO debe definirse: los admins se gestionan manualmente.
 const prisma = new PrismaClient();
 
-const DEFAULT_ADMIN_PASSWORD = 'admin123';
+const MIN_DEFAULT_ADMIN_PASSWORD_LENGTH = 8;
 const DEFAULT_ADMIN_USERS = [
-  { email: 'admin@mariamstore.com', name: 'Administrador' },
-  { email: 'superadmin@mariamstore.com', name: 'Super Administrador' },
+  { email: 'admin@minisupercuriel.com', name: 'Administrador' },
+  { email: 'superadmin@minisupercuriel.com', name: 'Super Administrador' },
 ];
 
 async function ensureDefaultAdminUser({ email, name, passwordHash }) {
@@ -39,8 +41,22 @@ async function ensureDefaultAdminUser({ email, name, passwordHash }) {
 }
 
 async function ensureAdminUsers() {
+  const defaultPassword = process.env.DEFAULT_ADMIN_PASSWORD;
+
+  if (!defaultPassword) {
+    console.log('ℹ️  DEFAULT_ADMIN_PASSWORD no definida: no se crean usuarios admin por defecto.');
+    return;
+  }
+
+  if (defaultPassword.length < MIN_DEFAULT_ADMIN_PASSWORD_LENGTH) {
+    console.warn(
+      `⚠️  DEFAULT_ADMIN_PASSWORD debe tener al menos ${MIN_DEFAULT_ADMIN_PASSWORD_LENGTH} caracteres: no se crean usuarios admin por defecto.`
+    );
+    return;
+  }
+
   try {
-    const passwordHash = await bcrypt.hash(DEFAULT_ADMIN_PASSWORD, 10);
+    const passwordHash = await bcrypt.hash(defaultPassword, 10);
 
     for (const adminUser of DEFAULT_ADMIN_USERS) {
       await ensureDefaultAdminUser({
@@ -55,7 +71,6 @@ async function ensureAdminUsers() {
       console.log('⚠️  Tabla User no existe aún. Ejecuta la migración primero: npx prisma migrate dev');
     } else {
       console.error('⚠️  Error creando usuarios admin:', error.message);
-      console.log('💡 Puedes crear el admin manualmente con: POST /api/auth/setup-admin');
     }
   }
 }

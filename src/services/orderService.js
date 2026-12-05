@@ -14,7 +14,7 @@ const orderInclude = {
 };
 
 /** Admin de cajero/entrega: vista operativa de ítems confirmados. */
-const OPERATIONAL_ITEMS_VIEWER_EMAIL = 'admin@mariamstore.com';
+const OPERATIONAL_ITEMS_VIEWER_EMAIL = 'admin@minisupercuriel.com';
 const OPERATIONAL_ITEMS_STATUSES = new Set([
   OrderStatus.IN_PREPARATION,
   OrderStatus.READY_FOR_PICKUP,

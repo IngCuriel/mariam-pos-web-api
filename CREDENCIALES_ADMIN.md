@@ -1,43 +1,33 @@
-# Credenciales de Administrador
+# Usuarios administradores
 
-## Usuario Admin por Defecto
+Este documento NO contiene contraseñas. Las credenciales no se guardan en el repositorio.
 
-**Email:** `admin@mariamstore.com`  
-**Contraseña:** `admin123`  
-**Rol:** ADMIN
+## Ambientes
 
-## Creación Automática
+| Ambiente | Rama | `DEFAULT_ADMIN_PASSWORD` |
+|---|---|---|
+| Desarrollo | `develop` | Se define en Render (opcional) |
+| Producción | `main` | **No se define nunca** |
 
-El usuario admin se crea automáticamente cuando el servidor inicia, siempre y cuando:
-1. La migración de Prisma haya sido ejecutada
-2. La tabla `User` exista en la base de datos
+## Creación automática (solo desarrollo)
 
-## Creación Manual
+Al arrancar, la API crea `admin@minisupercuriel.com` y `superadmin@minisupercuriel.com` **solo si**:
 
-Si el usuario admin no se creó automáticamente, puedes crearlo manualmente:
+1. La variable de entorno `DEFAULT_ADMIN_PASSWORD` está definida (mínimo 8 caracteres).
+2. Esos usuarios no existen todavía.
 
-### Opción 1: Endpoint API
-```bash
-POST https://mariam-pos-web-api.onrender.com/api/auth/setup-admin
-```
+Si la variable no está definida, no se crea ningún usuario. Los usuarios que ya existen
+**no se modifican**: cambiar la variable no cambia su contraseña.
 
-### Opción 2: Script de Seed
-```bash
-cd mariam-pos-web-api
-npm run seed
-```
+## Seed manual (solo desarrollo)
 
-### Opción 3: Migración + Seed
 ```bash
 cd mariam-pos-web-api
-npx prisma migrate dev
-npm run seed
+DEFAULT_ADMIN_PASSWORD='<contraseña-segura>' SEED_CLIENT_PASSWORD='<opcional>' npm run seed
 ```
 
-## Nota de Seguridad
+## Producción
 
-⚠️ **IMPORTANTE:** Estas credenciales son solo para desarrollo. En producción:
-- Cambia la contraseña del admin
-- Remueve o protege el endpoint `/api/auth/setup-admin`
-- Usa variables de entorno para credenciales sensibles
-
+- Los administradores se crean y se gestionan manualmente; no hay endpoint público para crearlos.
+- Usa contraseñas únicas y fuertes. No reutilices las de desarrollo.
+- Si cambias o eliminas un admin, la API no lo recrea mientras `DEFAULT_ADMIN_PASSWORD` no exista en producción.
