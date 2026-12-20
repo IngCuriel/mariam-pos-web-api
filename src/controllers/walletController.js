@@ -418,6 +418,65 @@ export const refundWalletCharge = async (req, res) => {
 };
 
 // ===========================================================================
+// CLIENTE: su propio monedero (tarjeta con código de barras y movimientos)
+// ===========================================================================
+
+/** GET /wallets/me — el usuario autenticado ve SU monedero (nunca el de otro). */
+export const getMyWallet = async (req, res) => {
+  try {
+    const wallet = await prisma.wallet.findUnique({
+      where: { userId: req.userId },
+      include: { user: { select: { name: true } } },
+    });
+    if (!wallet) return res.json({ exists: false });
+    return res.json({
+      exists: true,
+      ownerName: wallet.user.name,
+      cardCode: wallet.cardCode,
+      balance: toPesos(wallet.balanceCents),
+      hasPin: Boolean(wallet.pinHash),
+      isActive: wallet.isActive,
+    });
+  } catch (error) {
+    return sendError(res, error, 'Error al obtener tu monedero');
+  }
+};
+
+/** GET /wallets/me/transactions?page=&pageSize= — sin datos internos (cajero, folio). */
+export const getMyWalletTransactions = async (req, res) => {
+  try {
+    const wallet = await prisma.wallet.findUnique({ where: { userId: req.userId }, select: { id: true } });
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const pageSize = Math.min(50, Math.max(1, Number.parseInt(req.query.pageSize, 10) || 20));
+    if (!wallet) return res.json({ data: [], pagination: { page, pageSize, total: 0, totalPages: 1 } });
+    const [total, rows] = await Promise.all([
+      prisma.walletTransaction.count({ where: { walletId: wallet.id } }),
+      prisma.walletTransaction.findMany({
+        where: { walletId: wallet.id },
+        include: { branch: { select: { name: true } } },
+        orderBy: { id: 'desc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+    ]);
+    return res.json({
+      data: rows.map((t) => ({
+        id: t.id,
+        type: t.type,
+        amount: toPesos(t.amountCents),
+        balanceAfter: toPesos(t.balanceAfterCents),
+        reference: t.reference,
+        branch: t.branch?.name ?? null,
+        createdAt: t.createdAt,
+      })),
+      pagination: { page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
+    });
+  } catch (error) {
+    return sendError(res, error, 'Error al obtener tus movimientos');
+  }
+};
+
+// ===========================================================================
 // SUPER_ADMIN: saldo, NIP, listado, movimientos y reporte
 // ===========================================================================
 
@@ -427,7 +486,16 @@ async function findOrCreateWallet(userId, { pinHash } = {}) {
   const existing = await prisma.wallet.findUnique({ where: { userId } });
   if (existing) return existing;
   const cardCode = await generateCardCode();
-  return prisma.wallet.create({ data: { userId, cardCode, pinHash: pinHash ?? null } });
+  try {
+    return await prisma.wallet.create({ data: { userId, cardCode, pinHash: pinHash ?? null } });
+  } catch (error) {
+    // Dos creaciones simultáneas del mismo usuario: gana la primera.
+    if (error?.code === 'P2002') {
+      const again = await prisma.wallet.findUnique({ where: { userId } });
+      if (again) return again;
+    }
+    throw error;
+  }
 }
 
 const parseUserId = (value) => {
@@ -436,6 +504,18 @@ const parseUserId = (value) => {
     throw new WalletError(400, 'INVALID_USER', 'El usuario no es válido.', { field: 'userId' });
   }
   return id;
+};
+
+/** POST /wallets/create { userId } — monedero en $0 para un usuario ya existente (idempotente). */
+export const createWallet = async (req, res) => {
+  try {
+    const userId = parseUserId(req.body?.userId);
+    const existing = await prisma.wallet.findUnique({ where: { userId }, select: { id: true } });
+    const wallet = await findOrCreateWallet(userId);
+    return res.status(existing ? 200 : 201).json({ created: !existing, wallet: walletSummary(wallet) });
+  } catch (error) {
+    return sendError(res, error, 'Error al crear el monedero');
+  }
 };
 
 /** POST /wallets/assign { userId, amount, note, pin? } — amount negativo = ajuste a la baja. */

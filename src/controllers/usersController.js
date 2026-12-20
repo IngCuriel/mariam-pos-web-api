@@ -33,6 +33,8 @@ const USER_SELECT = {
       branch: { select: { id: true, name: true } },
     },
   },
+  // Para mostrar si el usuario ya tiene monedero (sin exponer NIP ni código).
+  wallet: { select: { id: true, isActive: true, balanceCents: true } },
 };
 
 // Aplana la relación UserBranch a un array simple de sucursales
