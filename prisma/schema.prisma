@@ -37,6 +37,7 @@ model Branch {
   deliveryTypeLinks   BranchDeliveryType[]
   assignedUsers       UserBranch[]
   cashierTransactions CashierTransaction[]
+  walletTransactions  WalletTransaction[]
 
   @@index([name])
   @@index([isActive])
@@ -274,6 +275,7 @@ model User {
   notifications       Notification[]
   branches            UserBranch[]
   cashierTransactions CashierTransaction[]
+  wallet              Wallet?
 
   @@index([email])
   @@index([role])
@@ -635,4 +637,67 @@ model CashierTransaction {
   @@index([type])
   @@index([registeredAt])
   @@index([userId])
+}
+
+// ---------------------------------------------------------------------------
+// Monedero electrónico (saldo para comprar). El saldo se guarda en CENTAVOS
+// enteros. Cada cambio de saldo genera un WalletTransaction (libro de
+// movimientos: solo se agrega, nunca se edita) y Wallet.balanceCents es la
+// caché de ese libro, actualizada en la misma transacción de base de datos.
+// ---------------------------------------------------------------------------
+enum WalletTransactionType {
+  ASSIGN // Saldo asignado por un super admin
+  SPEND // Cobro en caja
+  REFUND // Devolución por una venta cancelada
+  REVERSAL // Reversa de un cobro cuya venta no se pudo guardar
+  ADJUST // Ajuste manual
+}
+
+model Wallet {
+  id                  Int       @id @default(autoincrement())
+  userId              Int       @unique
+  user                User      @relation(fields: [userId], references: [id])
+  // Código de la tarjeta (código de barras). Aleatorio, NO consecutivo.
+  cardCode            String    @unique
+  balanceCents        Int       @default(0)
+  // NIP de 4 dígitos (bcrypt). Sin NIP el monedero no puede cobrar.
+  pinHash             String?
+  pinFailedAttempts   Int       @default(0)
+  pinLockedUntil      DateTime?
+  // Límite por cobro y por día en centavos. null = sin límite.
+  perChargeLimitCents Int?
+  dailyLimitCents     Int?
+  isActive            Boolean   @default(true)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  transactions WalletTransaction[]
+}
+
+model WalletTransaction {
+  id                   Int                   @id @default(autoincrement())
+  walletId             Int
+  wallet               Wallet                @relation(fields: [walletId], references: [id])
+  type                 WalletTransactionType
+  // Positivo = entra saldo (ASSIGN/REFUND/REVERSAL), negativo = sale (SPEND).
+  amountCents          Int
+  balanceAfterCents    Int
+  // Referencia visible (WAL-000123).
+  reference            String?               @unique
+  // Evita aplicar dos veces la misma operación al reintentar.
+  idempotencyKey       String?               @unique
+  // Para REFUND/REVERSAL: el cobro original.
+  relatedTransactionId Int?
+  branchId             Int?
+  branch               Branch?               @relation(fields: [branchId], references: [id])
+  cashierName          String?
+  saleFolio            String?
+  note                 String?
+  // Usuario que ejecutó la operación (super admin o usuario del POS).
+  createdBy            Int?
+  createdAt            DateTime              @default(now())
+
+  @@index([walletId, createdAt])
+  @@index([type])
+  @@index([relatedTransactionId])
 }
