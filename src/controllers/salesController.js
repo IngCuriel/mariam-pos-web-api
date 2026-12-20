@@ -59,6 +59,7 @@ function mapSaleRowWithBranch(sale) {
     paymentMethod: sale.paymentMethod,
     createdAt: sale.createdAt,
     clientName: sale.clientName,
+    createdBy: sale.createdBy ?? null,
     syncStatus: sale.syncStatus,
     details: sale.details ?? [],
   };
@@ -258,41 +259,67 @@ export const createSalesWithDetails = async (req, res) => {
       const createdSales = [];
 
       for (const sale of sales) {
-        const {id, folio, branch, cashRegister, total, status , paymentMethod,createdAt,clientName, syncStatus, details } = sale;
- 
+        const { id, branch, cashRegister, total, status, paymentMethod, createdAt, clientName, createdBy, details } = sale;
+
         // Obtener o crear sucursal
         const branchObj = await getOrCreateBranch(branch || "Sucursal Default");
+        const folio = 'TK ' + id;
 
-        const createdSale = await tx.sale.create({
-          data: {
-            folio :'TK '+id,
-            branchId: branchObj.id,
-            cashRegister,
-            total,
-            status,
-            paymentMethod,
-            createdAt,
-            clientName,
-            syncStatus: 'enviado',
-            details: {
-              create: details?.map((d) => ({
-                quantity: d.quantity,
-                price: d.price,
-                subTotal: d.subTotal,
-                productName: d.productName,
-                createdAt: d.createdAt
-              })),
-            },
-          },
-          include: { details: true, branch: true },
+        // Idempotente por sucursal + folio: una venta que ya se envió y luego cambió
+        // (p. ej. se canceló) se vuelve a mandar y aquí se ACTUALIZA, sin duplicarla
+        // ni tocar sus renglones.
+        const existing = await tx.sale.findFirst({
+          where: { branchId: branchObj.id, folio },
+          select: { id: true },
         });
+
+        let savedSale;
+        if (existing) {
+          savedSale = await tx.sale.update({
+            where: { id: existing.id },
+            data: {
+              cashRegister,
+              total,
+              status,
+              paymentMethod,
+              clientName,
+              createdBy: createdBy ?? null,
+              syncStatus: 'enviado',
+            },
+            include: { details: true, branch: true },
+          });
+        } else {
+          savedSale = await tx.sale.create({
+            data: {
+              folio,
+              branchId: branchObj.id,
+              cashRegister,
+              total,
+              status,
+              paymentMethod,
+              createdAt,
+              clientName,
+              createdBy: createdBy ?? null,
+              syncStatus: 'enviado',
+              details: {
+                create: details?.map((d) => ({
+                  quantity: d.quantity,
+                  price: d.price,
+                  subTotal: d.subTotal,
+                  productName: d.productName,
+                  createdAt: d.createdAt
+                })),
+              },
+            },
+            include: { details: true, branch: true },
+          });
+        }
 
         // Mapear para incluir branch.name como branch para compatibilidad
         const saleWithBranch = {
-          ...createdSale,
-          branch: createdSale.branch?.name || null
+          ...savedSale,
+          branch: savedSale.branch?.name || null
         };
-
         createdSales.push(saleWithBranch);
       }
 
@@ -325,7 +352,8 @@ export const getSalesStats = async (req, res) => {
     // Seguridad: restringir a las sucursales que el usuario tiene permitido ver.
     const allowed = await resolveAllowedBranches(req.userId, req.userRole);
 
-    let whereConditions = [];
+    // Las ventas canceladas no cuentan en las estadísticas.
+    let whereConditions = [`(s.status IS NULL OR s.status <> 'Cancelada')`];
 
     if (startDate) {
       if (!isValidYyyyMmDd(startDate)) {
@@ -479,7 +507,8 @@ export const getBranchStats = async (req, res) => {
 
     const dateExpr = sqlUtcTimestampToBusinessDate('s');
 
-    let whereConditions = [`s."branchId" = ${parseInt(branchObj.id, 10)}`];
+    // Las ventas canceladas no cuentan en las estadísticas.
+    let whereConditions = [`s."branchId" = ${parseInt(branchObj.id, 10)}`, `(s.status IS NULL OR s.status <> 'Cancelada')`];
 
     if (startDate) {
       if (!isValidYyyyMmDd(startDate)) {

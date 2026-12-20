@@ -56,6 +56,7 @@ model Sale {
   paymentMethod String?
   createdAt     DateTime     @default(now())
   clientName    String?
+  createdBy     String? // Cajero que registró la venta (viene del POS)
   syncStatus    String       @default("pendiente")
   details       SaleDetail[]
 
