@@ -190,7 +190,7 @@ export const chargeWallet = async (req, res) => {
       throw new WalletError(403, 'WALLET_INACTIVE', 'Este monedero está desactivado.');
     }
     if (!wallet.pinHash) {
-      throw new WalletError(409, 'NO_PIN', 'Este monedero aún no tiene NIP. Pide al administrador que lo defina.');
+      throw new WalletError(409, 'NO_PIN', 'Este monedero aún no tiene NIP. El cliente puede crearlo en la app, en "Mi monedero".');
     }
     const now = new Date();
     if (wallet.pinLockedUntil && wallet.pinLockedUntil > now) {
@@ -847,5 +847,92 @@ export const getWalletMovementsForPos = async (req, res) => {
     });
   } catch (error) {
     return sendError(res, error, 'Error al obtener los movimientos');
+  }
+};
+
+// ===========================================================================
+// CLIENTE: crear o cambiar su propio NIP
+// ===========================================================================
+
+/** NIPs fáciles de adivinar: todos iguales (1111) o consecutivos (1234, 4321). */
+function isWeakPin(pin) {
+  if (/^(\d)\1{3}$/.test(pin)) return true;
+  const d = pin.split('').map(Number);
+  const steps = d.slice(1).map((n, i) => n - d[i]);
+  return steps.every((s) => s === 1) || steps.every((s) => s === -1);
+}
+
+/**
+ * PUT /wallets/me/pin { newPin, currentPin?, password? }
+ *
+ * - Si el monedero YA tiene NIP: se pide el NIP actual. Los intentos fallidos
+ *   cuentan igual que en caja (5 errores → bloqueo de 15 minutos).
+ * - Si aún NO tiene NIP: se pide la contraseña de la cuenta, para que una sesión
+ *   abierta y olvidada no baste para definirlo.
+ * Errores con 403/409/423 (nunca 401: el cliente cerraría la sesión).
+ */
+export const setMyWalletPin = async (req, res) => {
+  try {
+    const newPin = requirePin(req.body?.newPin);
+    if (isWeakPin(newPin)) {
+      throw new WalletError(400, 'WEAK_PIN', 'Elige un NIP menos obvio (no 1111 ni 1234).', { field: 'newPin' });
+    }
+
+    const wallet = await prisma.wallet.findUnique({ where: { userId: req.userId } });
+    if (!wallet) throw new WalletError(404, 'WALLET_NOT_FOUND', 'Aún no tienes monedero.');
+    if (!wallet.isActive) throw new WalletError(403, 'WALLET_INACTIVE', 'Tu monedero está desactivado. Consulta en caja.');
+
+    const now = new Date();
+    if (wallet.pinHash) {
+      if (wallet.pinLockedUntil && wallet.pinLockedUntil > now) {
+        const minutes = Math.ceil((wallet.pinLockedUntil.getTime() - now.getTime()) / 60000);
+        throw new WalletError(423, 'WALLET_LOCKED', `Demasiados intentos. Intenta en ${minutes} min.`, {
+          lockedUntil: wallet.pinLockedUntil,
+        });
+      }
+      const currentPin = String(req.body?.currentPin ?? '');
+      if (!PIN_RE.test(currentPin)) {
+        throw new WalletError(400, 'INVALID_PIN_FORMAT', 'Escribe tu NIP actual de 4 dígitos.', { field: 'currentPin' });
+      }
+      const ok = await bcrypt.compare(currentPin, wallet.pinHash);
+      if (!ok) {
+        const updated = await prisma.wallet.update({
+          where: { id: wallet.id },
+          data: { pinFailedAttempts: { increment: 1 } },
+          select: { pinFailedAttempts: true },
+        });
+        if (updated.pinFailedAttempts >= MAX_PIN_ATTEMPTS) {
+          const lockedUntil = new Date(now.getTime() + LOCK_MINUTES * 60000);
+          await prisma.wallet.update({ where: { id: wallet.id }, data: { pinFailedAttempts: 0, pinLockedUntil: lockedUntil } });
+          throw new WalletError(423, 'WALLET_LOCKED', `NIP incorrecto. Monedero bloqueado ${LOCK_MINUTES} minutos.`, { lockedUntil });
+        }
+        throw new WalletError(403, 'INVALID_PIN', 'El NIP actual no es correcto.', {
+          field: 'currentPin',
+          attemptsLeft: MAX_PIN_ATTEMPTS - updated.pinFailedAttempts,
+        });
+      }
+      if (await bcrypt.compare(newPin, wallet.pinHash)) {
+        throw new WalletError(400, 'SAME_PIN', 'El nuevo NIP debe ser distinto al actual.', { field: 'newPin' });
+      }
+    } else {
+      const password = String(req.body?.password ?? '');
+      if (!password) {
+        throw new WalletError(400, 'PASSWORD_REQUIRED', 'Escribe la contraseña de tu cuenta.', { field: 'password' });
+      }
+      const user = await prisma.user.findUnique({ where: { id: req.userId }, select: { password: true } });
+      const ok = user?.password ? await bcrypt.compare(password, user.password) : false;
+      if (!ok) {
+        throw new WalletError(403, 'INVALID_PASSWORD', 'La contraseña no es correcta.', { field: 'password' });
+      }
+    }
+
+    const pinHash = await bcrypt.hash(newPin, 10);
+    await prisma.wallet.update({
+      where: { id: wallet.id },
+      data: { pinHash, pinFailedAttempts: 0, pinLockedUntil: null },
+    });
+    return res.json({ ok: true, created: !wallet.pinHash });
+  } catch (error) {
+    return sendError(res, error, 'Error al guardar tu NIP');
   }
 };

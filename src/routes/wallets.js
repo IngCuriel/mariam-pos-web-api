@@ -15,6 +15,7 @@ import {
   getMyWalletTransactions,
   listWalletsForPos,
   getWalletMovementsForPos,
+  setMyWalletPin,
 } from '../controllers/walletController.js';
 import { authenticate, requireAdmin, requireSuperAdmin } from '../middleware/auth.js';
 
@@ -26,6 +27,7 @@ router.use(authenticate);
 // (antes de las rutas con :userId, para que "me" no se interprete como un id)
 router.get('/me', getMyWallet);
 router.get('/me/transactions', getMyWalletTransactions);
+router.put('/me/pin', setMyWalletPin);
 
 // --- POS (ADMIN o SUPER_ADMIN): consulta, cobro, reversa y devolución ---
 router.get('/by-card/:code', requireAdmin, getWalletByCard);
