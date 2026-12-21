@@ -693,3 +693,159 @@ export const getWalletReport = async (_req, res) => {
     return sendError(res, error, 'Error al generar el reporte de monederos');
   }
 };
+
+// ===========================================================================
+// POS: consulta de monederos (módulo "Monedero electrónico")
+// ===========================================================================
+
+/** Los monederos del personal (ADMIN / SUPER_ADMIN) no muestran saldo ni movimientos. */
+const STAFF_ROLES = ['ADMIN', 'SUPER_ADMIN'];
+const isStaffRole = (role) => STAFF_ROLES.includes(role);
+
+/**
+ * GET /wallets/pos/list?search=&page=&pageSize=&withBalance=1
+ *
+ * Lista paginada de quienes tienen monedero con su saldo. Si el dueño es ADMIN o
+ * SUPER_ADMIN la fila se marca `restricted` y NO incluye saldo. Los totales del
+ * encabezado tampoco cuentan esos monederos.
+ */
+export const listWalletsForPos = async (req, res) => {
+  try {
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const pageSize = Math.min(50, Math.max(1, Number.parseInt(req.query.pageSize, 10) || 20));
+    const search = String(req.query.search ?? '').trim();
+    const withBalance = ['1', 'true'].includes(String(req.query.withBalance ?? ''));
+    const digits = search.replace(/\D/g, '');
+
+    const where = {
+      wallet: {
+        is: {
+          ...(withBalance ? { balanceCents: { gt: 0 } } : {}),
+        },
+      },
+      // Con el filtro "con saldo" el personal queda fuera: no se debe deducir su saldo.
+      ...(withBalance ? { role: { notIn: STAFF_ROLES } } : {}),
+      ...(search
+        ? {
+            OR: [
+              { name: { contains: search, mode: 'insensitive' } },
+              { email: { contains: search, mode: 'insensitive' } },
+              ...(digits.length >= 3 ? [{ phone: { contains: digits } }] : []),
+            ],
+          }
+        : {}),
+    };
+
+    const [total, users, totals, withBalanceCount] = await Promise.all([
+      prisma.user.count({ where }),
+      prisma.user.findMany({
+        where,
+        select: {
+          id: true,
+          name: true,
+          phone: true,
+          role: true,
+          wallet: {
+            select: { id: true, cardCode: true, balanceCents: true, isActive: true, pinHash: true },
+          },
+        },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+      prisma.wallet.aggregate({
+        where: { user: { role: { notIn: STAFF_ROLES } } },
+        _sum: { balanceCents: true },
+        _count: { _all: true },
+      }),
+      prisma.wallet.count({
+        where: { balanceCents: { gt: 0 }, user: { role: { notIn: STAFF_ROLES } } },
+      }),
+    ]);
+
+    // Último movimiento de las cuentas de esta página (una sola consulta).
+    const walletIds = users.filter((u) => u.wallet && !isStaffRole(u.role)).map((u) => u.wallet.id);
+    const lastMoves = walletIds.length
+      ? await prisma.walletTransaction.groupBy({
+          by: ['walletId'],
+          where: { walletId: { in: walletIds } },
+          _max: { createdAt: true },
+        })
+      : [];
+    const lastByWallet = new Map(lastMoves.map((m) => [m.walletId, m._max.createdAt]));
+
+    return res.json({
+      summary: {
+        wallets: totals._count._all,
+        withBalance: withBalanceCount,
+        totalBalance: toPesos(totals._sum.balanceCents),
+      },
+      data: users.map((u) => {
+        const restricted = isStaffRole(u.role);
+        return {
+          userId: u.id,
+          name: u.name,
+          phone: u.phone,
+          restricted,
+          // Solo se expone el final de la tarjeta para identificarla.
+          cardLast4: u.wallet.cardCode.slice(-4),
+          isActive: u.wallet.isActive,
+          hasPin: Boolean(u.wallet.pinHash),
+          balance: restricted ? null : toPesos(u.wallet.balanceCents),
+          lastMovementAt: restricted ? null : (lastByWallet.get(u.wallet.id) ?? null),
+        };
+      }),
+      pagination: { page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
+    });
+  } catch (error) {
+    return sendError(res, error, 'Error al listar los monederos');
+  }
+};
+
+/**
+ * GET /wallets/pos/:userId/movements?days=30&page=&pageSize=
+ *
+ * Movimientos recientes de un monedero. Por defecto solo los últimos 30 días
+ * (máximo 90) para no cargar todo el historial. Responde 403 si el dueño es
+ * ADMIN o SUPER_ADMIN.
+ */
+export const getWalletMovementsForPos = async (req, res) => {
+  try {
+    const userId = parseUserId(req.params.userId);
+    const days = Math.min(90, Math.max(1, Number.parseInt(req.query.days, 10) || 30));
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const pageSize = Math.min(50, Math.max(1, Number.parseInt(req.query.pageSize, 10) || 15));
+
+    const owner = await prisma.user.findUnique({
+      where: { id: userId },
+      select: { role: true, wallet: { select: { id: true, balanceCents: true } } },
+    });
+    if (!owner?.wallet) throw new WalletError(404, 'WALLET_NOT_FOUND', 'Este usuario no tiene monedero.');
+    if (isStaffRole(owner.role)) {
+      throw new WalletError(403, 'WALLET_RESTRICTED', 'Los movimientos de este monedero no están disponibles.');
+    }
+
+    const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+    const where = { walletId: owner.wallet.id, createdAt: { gte: since } };
+    const [total, rows] = await Promise.all([
+      prisma.walletTransaction.count({ where }),
+      prisma.walletTransaction.findMany({
+        where,
+        include: { branch: { select: { name: true } } },
+        orderBy: { id: 'desc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }),
+    ]);
+
+    return res.json({
+      balance: toPesos(owner.wallet.balanceCents),
+      periodDays: days,
+      since,
+      data: rows.map(transactionView),
+      pagination: { page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
+    });
+  } catch (error) {
+    return sendError(res, error, 'Error al obtener los movimientos');
+  }
+};
